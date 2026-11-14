@@ -3,8 +3,9 @@ import { X, Download, TrendingUp, Calendar, Filter, ChevronLeft, ChevronRight, W
 import { supabase, supabaseAnon } from '../supabaseClient';
 import { getCachedSnapshots, saveSnapshotsToCache } from '../utils/localCache';
 import { exportRevenueAnalyticsPdf } from '../utils/pdfExporter';
+import { getTargetHotelCodes, getSelectedDisplayName } from '../services/hotelGroupService';
 
-export default function RevenueAnalyticsModal({ isOpen, onClose, selectedHotelCode, hotels, session }) {
+export default function RevenueAnalyticsModal({ isOpen, onClose, selectedHotelCode, hotels, hotelGroups = [], session }) {
   const [filterType, setFilterType] = useState('last_15_days');
   const todayStr = new Date().toISOString().slice(0, 10);
   
@@ -89,8 +90,16 @@ export default function RevenueAnalyticsModal({ isOpen, onClose, selectedHotelCo
       return;
     }
 
+    const targetCodes = getTargetHotelCodes(selectedHotelCode, hotelGroups, hotels);
+    const effectiveCodes = targetCodes.filter(c => authCodes.includes(c));
+    if (effectiveCodes.length === 0) {
+      setDailyRows([]);
+      setLoading(false);
+      return;
+    }
+
     // 1. Instant cache fallback
-    const cachedRows = await getCachedSnapshots(selectedHotelCode, startDate, endDate, authCodes);
+    const cachedRows = await getCachedSnapshots(selectedHotelCode, startDate, endDate, authCodes, effectiveCodes);
     if (cachedRows && cachedRows.length > 0) {
       processDailyData(cachedRows);
     } else {
@@ -102,14 +111,10 @@ export default function RevenueAnalyticsModal({ isOpen, onClose, selectedHotelCo
       let query = queryClient
         .from('analytics_snapshots')
         .select('*')
-        .in('hotel_code', authCodes)
+        .in('hotel_code', effectiveCodes)
         .gte('snapshot_date', startDate)
         .lte('snapshot_date', endDate)
         .order('snapshot_date', { ascending: false });
-
-      if (selectedHotelCode !== 'ALL') {
-        query = query.eq('hotel_code', selectedHotelCode);
-      }
 
       let { data, error } = await query;
       
@@ -118,14 +123,10 @@ export default function RevenueAnalyticsModal({ isOpen, onClose, selectedHotelCo
         let fallbackQuery = supabase
           .from('analytics_snapshots')
           .select('*')
-          .in('hotel_code', authCodes)
+          .in('hotel_code', effectiveCodes)
           .gte('snapshot_date', startDate)
           .lte('snapshot_date', endDate)
           .order('snapshot_date', { ascending: false });
-
-        if (selectedHotelCode !== 'ALL') {
-          fallbackQuery = fallbackQuery.eq('hotel_code', selectedHotelCode);
-        }
 
         const fallbackRes = await fallbackQuery;
         if (!fallbackRes.error && fallbackRes.data && fallbackRes.data.length > 0) {
@@ -143,7 +144,7 @@ export default function RevenueAnalyticsModal({ isOpen, onClose, selectedHotelCo
     } finally {
       setLoading(false);
     }
-  }, [isOpen, session, startDate, endDate, selectedHotelCode, getAuthorizedCodes]);
+  }, [isOpen, session, startDate, endDate, selectedHotelCode, hotelGroups, hotels, getAuthorizedCodes]);
 
   // Process raw rows by deduplicating and grouping per date descending
   const processDailyData = (rawRows) => {
@@ -272,8 +273,7 @@ export default function RevenueAnalyticsModal({ isOpen, onClose, selectedHotelCo
     setIsExporting(true);
     await new Promise((resolve) => setTimeout(resolve, 150));
 
-    const hotelObj = hotels.find((h) => h.hotel_code === selectedHotelCode);
-    const hotelName = selectedHotelCode === 'ALL' ? 'All Hotels Combined' : (hotelObj ? hotelObj.hotel_name : selectedHotelCode);
+    const hotelName = getSelectedDisplayName(selectedHotelCode, hotelGroups, hotels);
     const dateText = `${formatDisplayDate(startDate)} to ${formatDisplayDate(endDate)}`;
 
     const reportData = {
@@ -301,9 +301,7 @@ export default function RevenueAnalyticsModal({ isOpen, onClose, selectedHotelCo
   if (!isOpen) return null;
 
   const formattedTotalRevenue = `₹${summary.total_revenue.toLocaleString('en-IN')}`;
-  const selectedHotelName = selectedHotelCode === 'ALL' 
-    ? 'All Hotels Combined' 
-    : (hotels.find(h => h.hotel_code === selectedHotelCode)?.hotel_name || selectedHotelCode);
+  const selectedHotelName = getSelectedDisplayName(selectedHotelCode, hotelGroups, hotels);
 
   // Dynamic Highlight Banner Text
   const getBannerMessage = () => {

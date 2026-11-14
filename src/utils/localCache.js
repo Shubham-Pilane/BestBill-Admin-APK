@@ -75,7 +75,7 @@ export async function saveSnapshotsToCache(snapshotsArray) {
 /**
  * Retrieve cached snapshots for a given hotel and date range instantly
  */
-export async function getCachedSnapshots(hotelCode, startDate, endDate, authCodes = []) {
+export async function getCachedSnapshots(hotelCode, startDate, endDate, authCodes = [], targetCodes = null) {
   try {
     const db = await openDB();
     const tx = db.transaction(STORE_NAME, 'readonly');
@@ -92,7 +92,12 @@ export async function getCachedSnapshots(hotelCode, startDate, endDate, authCode
           if (!snap.snapshot_date || snap.snapshot_date < cutoff) return false;
           if (authList.length > 0 && !authList.includes(snap.hotel_code)) return false;
 
-          const matchHotel = hotelCode === 'ALL' || snap.hotel_code === hotelCode;
+          let matchHotel = false;
+          if (Array.isArray(targetCodes) && targetCodes.length > 0) {
+            matchHotel = targetCodes.includes(snap.hotel_code);
+          } else {
+            matchHotel = hotelCode === 'ALL' || snap.hotel_code === hotelCode;
+          }
           const matchDate = snap.snapshot_date >= startDate && snap.snapshot_date <= endDate;
           return matchHotel && matchDate;
         });

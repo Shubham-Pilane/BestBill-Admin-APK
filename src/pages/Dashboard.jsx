@@ -5,8 +5,21 @@ import DateFilter from '../components/DateFilter';
 import MetricsCards from '../components/MetricsCards';
 import TopItemsTable from '../components/TopItemsTable';
 import RevenueAnalyticsModal from '../components/RevenueAnalyticsModal';
+import MergeHotelModal from '../components/MergeHotelModal';
+import ManageGroupsModal from '../components/ManageGroupsModal';
 import { exportAnalyticsPdf } from '../utils/pdfExporter';
 import { getCachedSnapshots, saveSnapshotsToCache } from '../utils/localCache';
+import {
+  fetchHotelGroups,
+  createHotelGroup,
+  renameHotelGroup,
+  addHotelsToHotelGroup,
+  removeHotelFromHotelGroup,
+  dissolveHotelGroup,
+  getTargetHotelCodes,
+  getSelectedDisplayName,
+  getLocalCachedGroups
+} from '../services/hotelGroupService';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { TrendingUp } from 'lucide-react';
 
@@ -22,6 +35,14 @@ export default function Dashboard({ session, onLogout }) {
   const [selectedHotelCode, setSelectedHotelCode] = useState('ALL');
   const [activeFilter, setActiveFilter] = useState('today');
   const [isRevenueAnalyticsOpen, setIsRevenueAnalyticsOpen] = useState(false);
+
+  // Hotel Groups State
+  const [hotelGroups, setHotelGroups] = useState(() => {
+    return session?.user?.id ? getLocalCachedGroups(session.user.id) : [];
+  });
+  const [showMergeModal, setShowMergeModal] = useState(false);
+  const [mergePrimaryHotel, setMergePrimaryHotel] = useState(null);
+  const [showManageGroupsModal, setShowManageGroupsModal] = useState(false);
   
   const [theme, setTheme] = useState(() => localStorage.getItem('bestbill_admin_theme') || 'dark');
 
@@ -98,14 +119,23 @@ export default function Dashboard({ session, onLogout }) {
 
       if (!error && data) {
         setHotels(data);
-        if (data.length === 1) {
-          setSelectedHotelCode(data[0].hotel_code);
-        }
       }
     } catch (err) {
       console.error('Fetch hotels error:', err);
     }
   }, [session, getAuthorizedCodes]);
+
+  // Load hotel groups for current owner
+  const loadGroups = useCallback(async () => {
+    if (!session?.user?.id) return;
+    try {
+      const client = supabase || supabaseAnon;
+      const groups = await fetchHotelGroups(session.user.id, client);
+      setHotelGroups(groups);
+    } catch (err) {
+      console.warn('Failed to load hotel groups:', err);
+    }
+  }, [session]);
 
   // Compute date range based on filter pill selection
   useEffect(() => {
@@ -221,12 +251,21 @@ export default function Dashboard({ session, onLogout }) {
       setLoading(false);
       return;
     }
+
+    const targetCodes = getTargetHotelCodes(selectedHotelCode, hotelGroups, hotels);
+    const effectiveCodes = targetCodes.filter(c => authCodes.includes(c));
+    if (effectiveCodes.length === 0) {
+      setSnapshots([]);
+      processSnapshotsData([]);
+      setLoading(false);
+      return;
+    }
     
     // 1. INSTANT DATA: Check IndexedDB local cache first (0ms latency) unless forceRefresh is requested
     if (!forceRefresh) {
-      const cachedRows = await getCachedSnapshots(selectedHotelCode, startDate, endDate, authCodes);
+      const cachedRows = await getCachedSnapshots(selectedHotelCode, startDate, endDate, authCodes, effectiveCodes);
       if (cachedRows && cachedRows.length > 0) {
-        const filteredCache = cachedRows.filter(r => authCodes.includes(r.hotel_code));
+        const filteredCache = cachedRows.filter(r => effectiveCodes.includes(r.hotel_code));
         processSnapshotsData(filteredCache);
       } else {
         setLoading(true);
@@ -242,14 +281,10 @@ export default function Dashboard({ session, onLogout }) {
       let query = queryClient
         .from('analytics_snapshots')
         .select('*')
-        .in('hotel_code', authCodes)
+        .in('hotel_code', effectiveCodes)
         .gte('snapshot_date', startDate)
         .lte('snapshot_date', endDate)
         .order('snapshot_date', { ascending: true });
-
-      if (selectedHotelCode !== 'ALL') {
-        query = query.eq('hotel_code', selectedHotelCode);
-      }
 
       let { data, error } = await query;
       
@@ -258,14 +293,10 @@ export default function Dashboard({ session, onLogout }) {
         let fallbackQuery = supabase
           .from('analytics_snapshots')
           .select('*')
-          .in('hotel_code', authCodes)
+          .in('hotel_code', effectiveCodes)
           .gte('snapshot_date', startDate)
           .lte('snapshot_date', endDate)
           .order('snapshot_date', { ascending: true });
-
-        if (selectedHotelCode !== 'ALL') {
-          fallbackQuery = fallbackQuery.eq('hotel_code', selectedHotelCode);
-        }
 
         const fallbackRes = await fallbackQuery;
         if (!fallbackRes.error && fallbackRes.data && fallbackRes.data.length > 0) {
@@ -293,7 +324,6 @@ export default function Dashboard({ session, onLogout }) {
         showToast('Failed to refresh data: ' + err.message, 'error');
       }
     } finally {
-      // Ensure smooth rotation animation (min 700ms on manual refresh)
       const elapsed = Date.now() - startTime;
       const minDuration = forceRefresh ? 700 : 200;
       const remaining = Math.max(0, minDuration - elapsed);
@@ -301,24 +331,103 @@ export default function Dashboard({ session, onLogout }) {
         setLoading(false);
       }, remaining);
     }
-  }, [session, startDate, endDate, selectedHotelCode, processSnapshotsData, getAuthorizedCodes]);
+  }, [session, startDate, endDate, selectedHotelCode, hotelGroups, hotels, processSnapshotsData, getAuthorizedCodes]);
 
   useEffect(() => {
     fetchHotels();
-  }, [fetchHotels]);
+    loadGroups();
+  }, [fetchHotels, loadGroups]);
 
   useEffect(() => {
     fetchAnalyticsSnapshots();
   }, [fetchAnalyticsSnapshots]);
 
+  // Group Handlers
+  const handleConfirmMerge = async ({ mode, groupName, existingGroupId, selectedCodes }) => {
+    if (!session?.user?.id) throw new Error('You must be signed in.');
+    const client = supabase || supabaseAnon;
+
+    if (mode === 'new') {
+      const newGrp = await createHotelGroup({
+        userId: session.user.id,
+        groupName,
+        hotelCodes: selectedCodes,
+        client
+      });
+      await loadGroups();
+      setSelectedHotelCode(`group:${newGrp.id}`);
+      showToast(`Merged ${selectedCodes.length} hotels into "${groupName}" successfully!`, 'success');
+    } else {
+      await addHotelsToHotelGroup({
+        userId: session.user.id,
+        groupId: existingGroupId,
+        hotelCodes: selectedCodes,
+        client
+      });
+      await loadGroups();
+      setSelectedHotelCode(`group:${existingGroupId}`);
+      showToast(`Added ${selectedCodes.length} hotels to group!`, 'success');
+    }
+  };
+
+  const handleRenameGroup = async (groupId, newName) => {
+    if (!session?.user?.id) return;
+    try {
+      const client = supabase || supabaseAnon;
+      await renameHotelGroup({
+        userId: session.user.id,
+        groupId,
+        newName,
+        client
+      });
+      await loadGroups();
+      showToast(`Merged group renamed to "${newName}".`, 'success');
+    } catch (err) {
+      showToast(err.message || 'Failed to rename group.', 'error');
+    }
+  };
+
+  const handleRemoveHotelFromGroup = async (groupId, hotelCode) => {
+    if (!session?.user?.id) return;
+    try {
+      const client = supabase || supabaseAnon;
+      await removeHotelFromHotelGroup({
+        userId: session.user.id,
+        groupId,
+        hotelCode,
+        client
+      });
+      await loadGroups();
+      showToast(`Hotel (${hotelCode}) removed from group. It is now an individual hotel.`, 'success');
+    } catch (err) {
+      showToast(err.message || 'Failed to remove hotel from group.', 'error');
+    }
+  };
+
+  const handleDissolveGroup = async (groupId) => {
+    if (!session?.user?.id) return;
+    try {
+      const client = supabase || supabaseAnon;
+      await dissolveHotelGroup({
+        userId: session.user.id,
+        groupId,
+        client
+      });
+      await loadGroups();
+      if (selectedHotelCode === `group:${groupId}`) {
+        setSelectedHotelCode('ALL');
+      }
+      showToast('Group unmerged successfully. All member hotels are now individual.', 'success');
+    } catch (err) {
+      showToast(err.message || 'Failed to dissolve group.', 'error');
+    }
+  };
+
   const handleExportPdf = async () => {
     setIsExporting(true);
-    
-    // Defer execution slightly to let React repaint the UI with "Generating PDF..." loading state
     await new Promise((resolve) => setTimeout(resolve, 150));
     
-    const hotelObj = hotels.find((h) => h.hotel_code === selectedHotelCode);
-    const hotelName = selectedHotelCode === 'ALL' ? 'All Hotels Combined' : (hotelObj ? hotelObj.hotel_name : selectedHotelCode);
+    const hotelName = getSelectedDisplayName(selectedHotelCode, hotelGroups, hotels);
     const dateText = `${startDate} to ${endDate}`;
     
     const reportData = {
@@ -326,7 +435,7 @@ export default function Dashboard({ session, onLogout }) {
       dateRangeText: dateText,
       summary,
       topItems: aggregatedTopItems,
-      chartData // pass in case we need to calculate anything else
+      chartData
     };
 
     try {
@@ -400,10 +509,23 @@ export default function Dashboard({ session, onLogout }) {
     }
   };
 
-  const handleRemoveHotelCode = (codeToRemove) => {
+  const handleRemoveHotelCode = async (codeToRemove) => {
     const hotelObj = hotels.find(h => h.hotel_code === codeToRemove);
     const hotelName = hotelObj ? hotelObj.hotel_name : codeToRemove;
     if (window.confirm(`Are you sure you want to remove "${hotelName}" from your profile? This will NOT delete any data from the database.`)) {
+      // If it belongs to a group, remove it from that group
+      const parentGroup = hotelGroups.find(g => g.hotel_codes && g.hotel_codes.includes(codeToRemove));
+      if (parentGroup && session?.user?.id) {
+        const client = supabase || supabaseAnon;
+        await removeHotelFromHotelGroup({
+          userId: session.user.id,
+          groupId: parentGroup.id,
+          hotelCode: codeToRemove,
+          client
+        }).catch(() => {});
+        await loadGroups();
+      }
+
       const currentAuthCodes = getAuthorizedCodes();
       const updatedCodes = currentAuthCodes.filter(c => c !== codeToRemove);
       localStorage.setItem('bb_authorized_hotel_codes', JSON.stringify(updatedCodes));
@@ -417,9 +539,7 @@ export default function Dashboard({ session, onLogout }) {
     }
   };
 
-  const selectedHotelName = selectedHotelCode === 'ALL' 
-    ? 'All Hotels Combined' 
-    : (hotels.find(h => h.hotel_code === selectedHotelCode)?.hotel_name || selectedHotelCode);
+  const selectedHotelName = getSelectedDisplayName(selectedHotelCode, hotelGroups, hotels);
 
   return (
     <div style={{ maxWidth: '1200px', margin: '0 auto', padding: '16px' }}>
@@ -427,6 +547,7 @@ export default function Dashboard({ session, onLogout }) {
       {/* Header */}
       <Header
         hotels={hotels}
+        hotelGroups={hotelGroups}
         selectedHotelCode={selectedHotelCode}
         onSelectHotel={setSelectedHotelCode}
         onLogout={onLogout}
@@ -440,6 +561,11 @@ export default function Dashboard({ session, onLogout }) {
           setAddHotelError('');
         }}
         onRemoveHotel={handleRemoveHotelCode}
+        onOpenManageGroups={() => setShowManageGroupsModal(true)}
+        onOpenMergeModal={(hotel) => {
+          setMergePrimaryHotel(hotel);
+          setShowMergeModal(true);
+        }}
       />
 
       {/* Date Filter & PDF / Analytics Triggers */}
@@ -461,7 +587,38 @@ export default function Dashboard({ session, onLogout }) {
         onClose={() => setIsRevenueAnalyticsOpen(false)}
         selectedHotelCode={selectedHotelCode}
         hotels={hotels}
+        hotelGroups={hotelGroups}
         session={session}
+      />
+
+      {/* Merge Hotel Modal */}
+      <MergeHotelModal
+        isOpen={showMergeModal}
+        onClose={() => {
+          setShowMergeModal(false);
+          setMergePrimaryHotel(null);
+        }}
+        primaryHotel={mergePrimaryHotel}
+        allHotels={hotels}
+        hotelGroups={hotelGroups}
+        onConfirmMerge={handleConfirmMerge}
+      />
+
+      {/* Manage Groups Modal */}
+      <ManageGroupsModal
+        isOpen={showManageGroupsModal}
+        onClose={() => setShowManageGroupsModal(false)}
+        hotels={hotels}
+        hotelGroups={hotelGroups}
+        onOpenMergeModal={(hotel) => {
+          setShowManageGroupsModal(false);
+          setMergePrimaryHotel(hotel);
+          setShowMergeModal(true);
+        }}
+        onRenameGroup={handleRenameGroup}
+        onRemoveHotelFromGroup={handleRemoveHotelFromGroup}
+        onDissolveGroup={handleDissolveGroup}
+        onRemoveHotelFromProfile={handleRemoveHotelCode}
       />
 
       {/* Printable / Capturable Container */}

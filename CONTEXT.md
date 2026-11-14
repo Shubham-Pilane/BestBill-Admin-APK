@@ -27,6 +27,8 @@
 ### Database Tables:
 1. `public.hotels` (`id`, `owner_id`, `hotel_code`, `hotel_name`, `location`, `phone`)
 2. `public.analytics_snapshots` (`id`, `hotel_code`, `owner_id`, `snapshot_date`, `total_revenue`, `total_orders`, `cash_collection`, `online_collection`, `dine_in_sales`, `parcel_sales`, `payment_summary`, `top_items`, `synced_at`)
+3. `public.hotel_groups` (`id`, `owner_id`, `group_name`, `created_at`, `updated_at`)
+4. `public.hotel_group_members` (`id`, `group_id`, `hotel_code`, `created_at`)
 
 ---
 
@@ -40,20 +42,26 @@
 
 ## 4. Mobile App Features (`BestBill-Admin`)
 
-1. **Multi-Hotel Switcher**: Dropdown in the header to view metrics for individual hotel outlets or an aggregated **"All Hotels Combined"** overview.
-2. **Date Range Filters**:
+1. **Multi-Hotel Switcher & Merged Groups**: Dropdown in the header to view metrics for individual hotel outlets, merged cafe groups (e.g. Cafe 1 with 3 devices, Cafe 2 with 5 devices), or an aggregated **"All Hotels Combined"** overview without duplicate counting.
+2. **Hotel Merge & Group Management**:
+   * Interactive modal to merge multiple connected Hotel Codes into a single logical cafe/hotel.
+   * Support for creating new merged groups or adding hotels to existing groups.
+   * In-place group renaming without altering original hotel records or hotel codes.
+   * Granular unmerging of individual hotel codes or dissolving entire groups.
+   * Full database persistence via relational tables (`hotel_groups`, `hotel_group_members`) with cloud metadata synchronization.
+3. **Date Range Filters**:
    * ⚡ **Today**
    * 📅 **This Week**
    * 🗓️ **Monthly**
    * 📆 **Yearly**
    * 🔍 **Custom Date Range** (Start Date -> End Date pickers)
-3. **Analytics Dashboard**:
+4. **Analytics Dashboard**:
    * Total Net Revenue & Order Counts
    * Cash vs UPI / Online Collection Split
    * Dine-In vs Parcel Sales Split
    * Recharts Sales Trend Bar Chart
    * Ranked Top 10 Best-Selling Dishes Table
-4. **PDF Report Exporter**: One-tap **"Export PDF Report"** button generating branded PDF reports using `html2canvas` and `jsPDF`.
+5. **PDF Report Exporter**: One-tap **"Export PDF Report"** button generating branded PDF reports using `html2canvas` and `jsPDF`.
 
 ---
 

@@ -11,6 +11,12 @@ android/local.properties
 android/captures/
 .gradle/
 *.log
+*.aab
+
+# Release signing keystores and credentials
+*.jks
+*.keystore
+android/keystore.properties
 
 # System files
 .DS_Store
